@@ -1,87 +1,3 @@
-"""
-CW Emergency Net -- All-in-one App
-====================================
-
-Run with:
-    streamlit run app.py
-
-This single file now IS the whole system:
-    - starts the folder watcher (watchdog) on INCOMING_DIR
-    - starts the Gemma 4 LangGraph agent
-    - shows the live dashboard on top of it (stats, comms feed, incoming
-      feed, full log, and a sidebar control to inject a test CW message)
-    - plays back the actual WAV audio inline next to each feed entry: the
-      original incoming file for detected messages, and the freshly
-      generated outgoing file for replies/relays
-
-You no longer run a separate `agent.py` process alongside a separate
-`streamlit_app.py` -- `streamlit run app.py` is the only thing you start.
-
-How the pipeline survives Streamlit's rerun-on-every-interaction model
-------------------------------------------------------------------------
-Streamlit re-executes this whole script top to bottom on every refresh and
-every widget interaction. To avoid spinning up a second watchdog observer
-(and a second agent) on every single rerun, pipeline startup is wrapped in
-`get_pipeline()`, decorated with `@st.cache_resource`. Streamlit runs that
-function's *body* exactly once per process (shared across all browser
-sessions hitting this app) and hands back the same cached objects on every
-subsequent rerun.
-
-Pipeline
---------
-    New CW audio file dropped in INCOMING_DIR
-        -> decode via decoder.decode_morse (your own implementation)
-        -> log "message_detected" event to SQLite
-        -> hand the decoded message straight to the Gemma 4 LangGraph
-           agent, one message at a time (no batching/coalescing window)
-        -> agent reasons over ops_manual.md context and MUST call one of
-           the four tools on its very first turn -- the model is bound
-           with tool_choice="any", so a tool call isn't a hoped-for
-           outcome, it's the only shape of response the model is allowed
-           to produce. There is no retry/nudge loop: nothing in this
-           pipeline waits around hoping the model eventually complies.
-        -> if the agent decides a reply/relay is warranted it does so via
-           the `send_cw_reply` / `relay_message` tool (never as plain
-           text) so the reply is both logged and actually generates the
-           outgoing CW audio. If no reply is warranted it still must call
-           `record_no_contact` or `log_only` -- there is no tool-free exit.
-
-Each decoded message is handed to the agent on its own background thread
-as soon as it's decoded, so messages that arrive close together are still
-processed independently and in the order they were detected -- nothing
-waits around to be grouped with anything else. This also means the
-`messages_in` stat (bumped the instant a file is decoded) and whatever the
-agent does in response for that same message land in the log close
-together and in a predictable order, which makes the dashboard's feeds
-easier to reason about than when several messages were silently merged
-into one batch before the agent ever saw them.
-
-Assumptions you should double check before running for real:
-    * `decoder.py` (same directory) exposes
-      `decode_morse(path, debug=True, correct_spelling=True) -> str`.
-    * `generator.py` (same directory) exposes `generate_morse(...)` --
-      used only by the sidebar's "Send a Test CW Message" control.
-    * Transmit is currently WAV-generation only -- no real radio/rig
-      control. `CWRadio.transmit()` writes a keyed CW tone WAV to
-      OUTGOING_DIR via `encoder.text_to_morse_wav`. Swap this out later
-      for real hardware TX (rig control / serial keyer) when ready.
-    * The model tag "gemma4:e2b-it-qat" is loaded through
-      `langchain_ollama.ChatOllama` -- requires `ollama pull
-      gemma4:e2b-it-qat` and a running Ollama server, and that server's
-      Ollama version needs to be recent enough to honor `tool_choice`
-      (forced tool calling). If you're on an old Ollama build that
-      silently ignores `tool_choice`, upgrade it -- this design has no
-      fallback path for a model that responds with plain text.
-
-Logging
--------
-`log_event` writes exactly ONE clean row per call (plus one on error) --
-no raw args/kwargs dump, no `self` repr, no double start/complete rows.
-Each decorated function passes a small `summarize(inputs, result)`
-callback that says what's actually worth keeping (station, frequency, a
-short payload).
-"""
-
 from __future__ import annotations
 
 import functools
@@ -868,7 +784,7 @@ def main() -> None:
 
     render_sidebar()
 
-    st.title("📡 CW Emergency Net — Live Monitor")
+    st.title("📡 CW Watchdog")
     st.caption(f"Last refreshed {datetime.now().strftime('%H:%M:%S')}")
 
     render_pipeline_status(pipeline)
